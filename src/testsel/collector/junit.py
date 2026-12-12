@@ -14,8 +14,8 @@ import zipfile
 from testsel.shared.models import TestResult
 
 MAX_XML_BYTES = 50 * 1024 * 1024  # per XML file, uncompressed
-MAX_TOTAL_BYTES = 200 * 1024 * 1024  # per zip, uncompressed
-MAX_ENTRIES = 500
+MAX_TOTAL_BYTES = 500 * 1024 * 1024  # per zip, uncompressed
+MAX_ENTRIES = 5000  # max .xml entries per zip
 
 # When one test id appears several times in a run (parametrization collisions,
 # retries inside one report), keep the most severe outcome.
@@ -68,12 +68,14 @@ def extract_results_from_zip(blob: bytes) -> list[TestResult]:
     merged: dict[str, TestResult] = {}
     total = 0
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_ENTRIES:
+        xml_infos = [
+            info
+            for info in zf.infolist()
+            if not info.is_dir() and info.filename.lower().endswith(".xml")
+        ]
+        if len(xml_infos) > MAX_ENTRIES:
             raise UnsafeArchiveError("too many entries in archive")
-        for info in infos:
-            if info.is_dir() or not info.filename.lower().endswith(".xml"):
-                continue
+        for info in xml_infos:
             total += info.file_size
             if info.file_size > MAX_XML_BYTES or total > MAX_TOTAL_BYTES:
                 raise UnsafeArchiveError("archive exceeds uncompressed size limit")

@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -13,6 +15,8 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        """Load configuration from environment variables, reading .env without overriding."""
+        load_dotenv(override=False)
         tokens = tuple(
             t.strip() for t in os.environ.get("GITHUB_TOKENS", "").split(",") if t.strip()
         )

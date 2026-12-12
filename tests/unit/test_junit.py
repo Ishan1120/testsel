@@ -3,7 +3,13 @@ import zipfile
 
 import pytest
 
-from testsel.collector.junit import UnsafeArchiveError, extract_results_from_zip, parse_junit_xml
+from testsel.collector.junit import (
+    MAX_ENTRIES,
+    MAX_TOTAL_BYTES,
+    UnsafeArchiveError,
+    extract_results_from_zip,
+    parse_junit_xml,
+)
 
 SUITE = b"""<?xml version="1.0"?>
 <testsuites>
@@ -92,5 +98,31 @@ def test_zip_too_many_entries(monkeypatch):
 def test_zip_uncompressed_size_limit(monkeypatch):
     monkeypatch.setattr("testsel.collector.junit.MAX_XML_BYTES", 100)
     blob = make_zip({"big.xml": b"<testsuite>" + b" " * 500 + b"</testsuite>"})
+    with pytest.raises(UnsafeArchiveError):
+        extract_results_from_zip(blob)
+
+
+def test_zip_entry_limit_counts_only_xml_files(monkeypatch):
+    assert MAX_ENTRIES == 5000
+    assert MAX_TOTAL_BYTES == 500 * 1024 * 1024
+
+    monkeypatch.setattr("testsel.collector.junit.MAX_ENTRIES", 2)
+    files = {f"logs/{i}.txt": b"log line" for i in range(6)}
+    files["a.xml"] = b'<testsuite><testcase classname="c" name="t1"/></testsuite>'
+    files["b.xml"] = b'<testsuite><testcase classname="c" name="t2"/></testsuite>'
+    blob = make_zip(files)
+
+    results = extract_results_from_zip(blob)
+    assert {r.test_id for r in results} == {"c::t1", "c::t2"}
+
+
+def test_zip_total_uncompressed_limit(monkeypatch):
+    monkeypatch.setattr("testsel.collector.junit.MAX_TOTAL_BYTES", 150)
+    blob = make_zip(
+        {
+            "a.xml": b"<testsuite>" + b" " * 80 + b"</testsuite>",
+            "b.xml": b"<testsuite>" + b" " * 80 + b"</testsuite>",
+        }
+    )
     with pytest.raises(UnsafeArchiveError):
         extract_results_from_zip(blob)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from testsel.shared.models import ChangedFile, RunRecord, TestResult
 
@@ -42,10 +42,18 @@ class PostgresStore:
     def __init__(self, database_url: str):
         import psycopg  # imported lazily so tests do not need it
 
-        self._conn = psycopg.connect(database_url)
+        # autocommit=True ensures standalone SELECTs (like has_run) never open an implicit
+        # transaction that would turn subsequent conn.transaction() blocks into savepoints.
+        self._conn = psycopg.connect(database_url, autocommit=True)
 
     def close(self) -> None:
         self._conn.close()
+
+    def __enter__(self) -> PostgresStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def init_schema(self, schema_path: Path = SCHEMA_PATH) -> None:
         with self._conn.transaction():
@@ -127,6 +135,38 @@ class PostgresStore:
                        VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
                     (run.run_id, test_pk, r.outcome, r.duration_s, r.error_type),
                 )
+
+    def get_stats(self) -> dict[str, Any]:
+        """Return aggregate table counts, runs per repo, and started_at date range."""
+        counts_row = self._conn.execute(
+            """SELECT
+                   (SELECT COUNT(*) FROM repos),
+                   (SELECT COUNT(*) FROM pull_requests),
+                   (SELECT COUNT(*) FROM ci_runs),
+                   (SELECT COUNT(*) FROM tests),
+                   (SELECT COUNT(*) FROM test_results),
+                   (SELECT COUNT(*) FROM test_results WHERE outcome IN ('fail', 'error')),
+                   (SELECT MIN(started_at) FROM ci_runs),
+                   (SELECT MAX(started_at) FROM ci_runs)"""
+        ).fetchone()
+        per_repo_rows = self._conn.execute(
+            """SELECT r.owner || '/' || r.name AS repo, COUNT(c.run_id) AS runs
+               FROM repos r
+               LEFT JOIN ci_runs c ON c.repo_id = r.id
+               GROUP BY r.id, r.owner, r.name
+               ORDER BY runs DESC, repo ASC"""
+        ).fetchall()
+        return {
+            "repos": counts_row[0],
+            "prs": counts_row[1],
+            "runs": counts_row[2],
+            "tests": counts_row[3],
+            "results": counts_row[4],
+            "failures": counts_row[5],
+            "min_started_at": counts_row[6],
+            "max_started_at": counts_row[7],
+            "runs_per_repo": [(row[0], row[1]) for row in per_repo_rows],
+        }
 
 
 class InMemoryStore:

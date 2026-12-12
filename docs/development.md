@@ -25,7 +25,7 @@ make install
 # 3. Setup pre-commit git hooks
 pre-commit install
 
-# 4. Configure local environment variables
+# 4. Configure local environment variables (classic GitHub PAT needs `public_repo` / `repo` scope to download Actions artifacts)
 cp .env.example .env
 
 # 5. Start local PostgreSQL database container
@@ -50,7 +50,7 @@ make install
 # 3. Setup pre-commit git hooks
 pre-commit install
 
-# 4. Configure local environment variables
+# 4. Configure local environment variables (classic GitHub PAT needs `public_repo` / `repo` scope to download Actions artifacts)
 cp .env.example .env
 
 # 5. Start local PostgreSQL database container
@@ -77,6 +77,39 @@ make test
 | `make lint` | `ruff check . && ruff format --check .` | Check linting and formatting rules |
 | `make fmt` | `ruff check --fix . && ruff format .` | Auto-format and apply safe fixes |
 | `make collect`| `testsel collect-all --config configs/repos.yaml` | Run data collection pipeline |
+
+---
+
+## Discovering Repositories (`testsel discover`)
+
+Before adding repositories to `configs/repos.yaml`, use `testsel discover` to find active repositories that publish JUnit XML test report artifacts on pull request runs and validate one sample artifact per repository:
+
+```bash
+testsel discover --mode code-search --language python --stars-range 100..20000 --limit 40 --runs-per-repo 30
+```
+
+Options:
+- `--mode`: Discovery strategy — `code-search` (default, searches `.github/workflows` files for `upload-artifact` and `junit`/`xml` while skipping forks and archived repos) or `repo-search` (searches active repositories by language and star range).
+- `--language`: Repository primary language filter (default: `python`; pass `any` in `code-search` mode to ignore repository language).
+- `--stars-range`: Star count range in `MIN..MAX` format (default: `100..20000`) to skip tiny and oversized repositories.
+- `--min-stars`: Optional override for the minimum star bound in `--stars-range`.
+- `--limit`: Maximum number of candidate repositories to inspect (default: `40`).
+- `--runs-per-repo`: Maximum recent completed runs from the last 60 days whose workflow name matches `test|ci|build|pytest|unit` (case-insensitive) to check per repository (default: `30`).
+- `--event`: Workflow run event filter (default: `pull_request`; e.g., `push`).
+- `--artifact-pattern`: Case-insensitive regex for test report artifact names (defaults to the collector pattern).
+
+For each repository with matching artifacts, `testsel discover` downloads up to one matching artifact under 20 MB and counts parsed `<testcase>` elements with the safe JUnit parser (larger artifacts are skipped and noted as `skipped (>20 MB)`). The command prints a ranked table and writes `data/discover.csv` (under `DATA_DIR`) with `report_size_mb`, `testcases_found`, and `artifact_names_seen` columns. Any `.env` file in the workspace is loaded automatically without overriding variables already set in your shell.
+
+---
+
+## Collection Stats & Integration Tests
+
+- **Inspect database counts**:
+  Run `testsel stats` to print counts of `repos`, `prs`, `runs`, `tests`, `results`, `failures`, runs per repo, and the `started_at` date range from `DATABASE_URL`.
+- **Integration tests**:
+  PostgreSQL integration tests live under `tests/integration/` (marked `@pytest.mark.integration`). They automatically skip when `DATABASE_URL` is unreachable. Start PostgreSQL first with `make up` before running `make test` (`pytest -q`) to exercise live database persistence and idempotency checks.
+- **GitHub token permissions**:
+  Ensure `GITHUB_TOKENS` in `.env` uses a classic GitHub Personal Access Token with the `public_repo` (and `repo` for Actions artifact downloads) scope; otherwise artifact zip downloads return `403`.
 
 ---
 

@@ -28,4 +28,4 @@ This document defines conventions and guardrails for autonomous agents and AI as
   ```
 - Maximum line length is 100 characters.
 - Maintain type annotations and docstrings on all public functions and classes.
-- At the end of every task, update docs/PROGRESS.md: tick finished items, add a dated log line, refresh Next up.
+- At the end of every task, add a line to `CHANGELOG.md` for every change, and put status changes in `docs/PROGRESS.md` (tick finished items, add a dated log line, refresh Next up).

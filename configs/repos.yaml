@@ -2,8 +2,10 @@
 # Verify before adding: tests run on GitHub Actions AND upload a JUnit XML artifact
 # (pytest --junitxml=..., Maven surefire-reports, jest-junit, etc).
 defaults:
-  since: "2025-06-01"          # only runs created on/after this date
-  max_runs: 500                # per repo, per invocation
+  # GitHub deletes Actions artifacts after ~90 days by default, so older runs cannot be collected.
+  since: "2026-10-10"          # ~60 days before 2026-12-09; only runs created on/after this date
+  max_runs: 500                # stop after saving this many runs per repo
+  max_scan: 300                # maximum total workflow runs to inspect per repo
   # artifact names that look like test reports (case-insensitive regex)
   artifact_pattern: "(junit|test[-_ ]?results?|pytest|test[-_ ]?report|surefire)"
 

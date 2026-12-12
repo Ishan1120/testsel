@@ -34,11 +34,21 @@ class Gone(GitHubError):
     """Resource expired (artifacts and logs are deleted after the retention window)."""
 
 
+class _Bucket:
+    def __init__(self) -> None:
+        self.remaining: int | None = None
+        self.reset_at: float = 0.0
+
+
 class _Token:
     def __init__(self, value: str):
         self.value = value
-        self.remaining: int | None = None
-        self.reset_at: float = 0.0
+        self.buckets: dict[str, _Bucket] = {}
+
+    def bucket(self, resource: str) -> _Bucket:
+        if resource not in self.buckets:
+            self.buckets[resource] = _Bucket()
+        return self.buckets[resource]
 
 
 class GitHubClient:
@@ -49,6 +59,8 @@ class GitHubClient:
         session: requests.Session | None = None,
         sleep: Callable[[float], None] = time.sleep,
         max_retries: int = 5,
+        search_interval: float = 2.0,
+        code_search_interval: float = 6.0,
     ):
         if not tokens:
             raise ValueError("at least one GitHub token is required (set GITHUB_TOKENS)")
@@ -58,30 +70,47 @@ class GitHubClient:
         self._session = session or requests.Session()
         self._sleep = sleep
         self._max_retries = max_retries
+        self._search_interval = search_interval
+        self._code_search_interval = code_search_interval
+        self._last_search_at: dict[str, float] = {}
+
+    @property
+    def cache_dir(self) -> Path:
+        """Root directory for on-disk GitHub response and parsed artifact caches."""
+        return self._cache_dir
 
     # ---- token pool -------------------------------------------------------
-    def _pick_token(self) -> _Token:
+    def _pick_token(self, resource: str = "core") -> _Token:
         now = time.time()
         usable = [
-            t for t in self._tokens if t.remaining is None or t.remaining > 0 or t.reset_at <= now
+            t
+            for t in self._tokens
+            if (b := t.bucket(resource)).remaining is None or b.remaining > 0 or b.reset_at <= now
         ]
         if usable:
-            return max(usable, key=lambda t: t.remaining if t.remaining is not None else 10**9)
-        soonest = min(self._tokens, key=lambda t: t.reset_at)
-        wait = max(soonest.reset_at - now, 0) + 1
-        log.warning("all tokens rate limited; sleeping %.0fs", wait)
+            return max(
+                usable,
+                key=lambda t: r if (r := t.bucket(resource).remaining) is not None else 10**9,
+            )
+        soonest = min(self._tokens, key=lambda t: t.bucket(resource).reset_at)
+        b = soonest.bucket(resource)
+        wait = max(b.reset_at - now, 0) + 1
+        log.warning("all tokens rate limited for %s; sleeping %.0fs", resource, wait)
         self._sleep(wait)
-        soonest.remaining = None
+        b.remaining = None
         return soonest
 
     @staticmethod
-    def _update_limits(tok: _Token, resp: requests.Response) -> None:
+    def _update_limits(tok: _Token, resp: requests.Response, default_resource: str = "core") -> str:
+        resource = resp.headers.get("X-RateLimit-Resource") or default_resource
+        b = tok.bucket(resource)
         rem = resp.headers.get("X-RateLimit-Remaining")
         reset = resp.headers.get("X-RateLimit-Reset")
         if rem is not None:
-            tok.remaining = int(rem)
+            b.remaining = int(rem)
         if reset is not None:
-            tok.reset_at = float(reset)
+            b.reset_at = float(reset)
+        return resource
 
     # ---- core request -----------------------------------------------------
     def _request(
@@ -91,9 +120,15 @@ class GitHubClient:
         headers: dict | None = None,
         stream: bool = False,
     ) -> requests.Response:
+        if "/search/code" in url:
+            default_resource = "code_search"
+        elif "/search/" in url:
+            default_resource = "search"
+        else:
+            default_resource = "core"
         backoff = 2.0
         for attempt in range(self._max_retries + 1):
-            tok = self._pick_token()
+            tok = self._pick_token(default_resource)
             h = {
                 "Authorization": f"Bearer {tok.value}",
                 "Accept": "application/vnd.github+json",
@@ -108,7 +143,8 @@ class GitHubClient:
                 self._sleep(backoff)
                 backoff *= 2
                 continue
-            self._update_limits(tok, resp)
+            res_name = self._update_limits(tok, resp, default_resource)
+            b = tok.bucket(res_name)
 
             if resp.status_code in (200, 304):
                 return resp
@@ -117,7 +153,7 @@ class GitHubClient:
             if resp.status_code == 410:
                 raise Gone(url)
             limited = resp.status_code in (403, 429) and (
-                tok.remaining == 0
+                b.remaining == 0
                 or "retry-after" in resp.headers
                 or "rate limit" in resp.text.lower()
             )
@@ -126,7 +162,10 @@ class GitHubClient:
                 if retry_after:
                     self._sleep(float(retry_after) + 1)
                 else:
-                    tok.remaining = 0  # _pick_token will rotate or wait for reset
+                    b.remaining = 0
+                    if b.reset_at <= time.time():
+                        b.reset_at = time.time() + backoff
+                        backoff *= 2
                 continue
             if resp.status_code >= 500 and attempt < self._max_retries:
                 self._sleep(backoff)
@@ -173,8 +212,79 @@ class GitHubClient:
             url = nxt
 
     # ---- domain methods used by the collector -----------------------------
-    def iter_workflow_runs(self, owner: str, repo: str, since: str) -> Iterator[dict]:
-        params = {"event": "pull_request", "status": "completed", "created": f">={since}"}
+    def _paginate_search(
+        self,
+        path: str,
+        params: dict,
+        resource: str,
+        interval: float,
+        limit: int | None = None,
+    ) -> Iterator[dict]:
+        if limit is not None and limit <= 0:
+            return
+        per_page = min(limit, 100) if limit is not None else 100
+        query_params = {**params, "per_page": per_page}
+        url: str | None = path
+        first = True
+        yielded = 0
+        while url:
+            last_at = self._last_search_at.get(resource)
+            if last_at is not None and interval > 0:
+                elapsed = time.monotonic() - last_at
+                if elapsed < interval:
+                    self._sleep(interval - elapsed)
+            self._last_search_at[resource] = time.monotonic()
+            body, nxt = self.get_json(url, query_params if first else None)
+            first = False
+            items = body.get("items", [])  # type: ignore[union-attr]
+            for item in items:
+                yield item
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+            url = nxt
+
+    def search_repositories(
+        self,
+        query: str,
+        sort: str = "updated",
+        order: str = "desc",
+        limit: int | None = None,
+    ) -> Iterator[dict]:
+        """Search repositories via GitHub Search API, pacing for its 30 req/min limit."""
+        yield from self._paginate_search(
+            "/search/repositories",
+            {"q": query, "sort": sort, "order": order},
+            resource="search",
+            interval=self._search_interval,
+            limit=limit,
+        )
+
+    def search_code(self, query: str, limit: int | None = None) -> Iterator[dict]:
+        """Search code via GitHub Code Search API, pacing for its 10 req/min limit."""
+        yield from self._paginate_search(
+            "/search/code",
+            {"q": query},
+            resource="code_search",
+            interval=self._code_search_interval,
+            limit=limit,
+        )
+
+    def get_repo(self, owner: str, repo: str) -> dict | None:
+        """Fetch full repository metadata, or None if not found."""
+        try:
+            body, _ = self.get_json(f"/repos/{owner}/{repo}")
+        except NotFound:
+            return None
+        return body  # type: ignore[return-value]
+
+    def iter_workflow_runs(
+        self, owner: str, repo: str, since: str, event: str = "pull_request"
+    ) -> Iterator[dict]:
+        """Iterate completed workflow runs created on or after ``since``."""
+        params: dict[str, object] = {"status": "completed", "created": f">={since}"}
+        if event and event.lower() != "all":
+            params["event"] = event
         yield from self.paginate(f"/repos/{owner}/{repo}/actions/runs", params, key="workflow_runs")
 
     def list_artifacts(self, owner: str, repo: str, run_id: int) -> list[dict]:
@@ -208,6 +318,27 @@ class GitHubClient:
         except NotFound:
             return None
         return body  # type: ignore[return-value]
+
+    def list_commit_pulls(self, owner: str, repo: str, sha: str) -> list[dict]:
+        """List pull requests associated with a commit SHA (for fork PR fallback)."""
+        try:
+            body, _ = self.get_json(f"/repos/{owner}/{repo}/commits/{sha}/pulls", {"per_page": 100})
+        except NotFound:
+            return []
+        return body if isinstance(body, list) else []
+
+    def list_branch_pulls(
+        self, owner: str, repo: str, head_owner: str, head_branch: str
+    ) -> list[dict]:
+        """List pull requests for a fork/branch head ref (second fork-PR fallback)."""
+        try:
+            body, _ = self.get_json(
+                f"/repos/{owner}/{repo}/pulls",
+                {"state": "all", "head": f"{head_owner}:{head_branch}", "per_page": 100},
+            )
+        except NotFound:
+            return []
+        return body if isinstance(body, list) else []
 
     def iter_compare_files(self, owner: str, repo: str, base: str, head: str) -> Iterator[dict]:
         """Files changed between base and head, i.e. what a model sees for this commit."""

@@ -24,7 +24,7 @@ Types include: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `buil
 - **Scope & Size**: Keep PRs focused, ideally under ~400 lines of changes. Smaller PRs are easier to review and merge quickly.
 - **Review Requirement**: The other developer must review and approve before merging.
 - **Merge Strategy**: Use **Squash and Merge** to maintain a clean linear history on `main`.
-- **Progress Tracking**: Update [docs/PROGRESS.md](docs/PROGRESS.md) in every PR that completes or starts a task.
+- **Changelog & Progress Tracking**: Every change must add a line to [CHANGELOG.md](CHANGELOG.md), and status changes must go in [docs/PROGRESS.md](docs/PROGRESS.md).
 - **Pre-flight Checks**: Before opening or requesting review on a PR, run:
   ```bash
   make lint

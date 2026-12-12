@@ -3,8 +3,8 @@
 > **How to update this file**:
 > Update this document in every pull request that finishes or starts a task. Keep entries concise and factual. Tick finished checkboxes (`- [x]`), record a dated entry in the Log table, and update the "Current phase" and "Next up" sections accordingly.
 
-- **Last updated**: 2026-11-22
-- **Current phase**: Phase 0 (Setup) completed; transitioning to Phase 1 (Data pipeline)
+- **Last updated**: 2026-12-12
+- **Current phase**: Phase 1 (Data pipeline) in progress
 
 ---
 
@@ -39,10 +39,14 @@
 - [ ] Teammate clones repo and verifies quickstart locally
 
 ### Phase 1: Data Pipeline
+- [x] Repository discovery command (`testsel discover`) and automatic `.env` loading
+- [x] Code-search discovery mode, workflow-name filtering, `--stars-range`, and JUnit artifact validation
+- [x] Discovery `artifact_names_seen` column, `--event` filter, and `--max-runs` / `--max-scan` limits
 - [ ] First real collection on 2 to 3 target repos
 - [ ] Verify `PostgresStore` against a live PostgreSQL 16 database
+- [x] Resumable parsed-artifact cache, `testsel stats`, archive limits (`5000` XML / `500 MB`), and branch fork-PR fallback
 - [ ] Collect earlier run attempts to label flaky tests
-- [ ] Support pull request runs from forks
+- [x] Support pull request runs from forks
 - [ ] Grow collection to 20+ active repositories
 - [ ] Dataset export pipeline (JSON / Parquet)
 - [ ] Freeze dataset v1 with DVC
@@ -87,7 +91,10 @@
 ---
 
 ## Next Up
-- **Person A**: Run first live CI data collection against 2–3 target repos and verify `PostgresStore` live persistence.
+- **Person A**:
+  - Re-run `testsel collect` on `home-assistant/core` and `huggingface/transformers` (parsed cache will avoid re-downloading already-parsed artifacts) and verify persistence with `testsel stats`.
+  - Set up a daily collection job (needed because GitHub deletes artifacts after ~90 days).
+  - Download and inspect RTPTorrent (CC BY 4.0) for early baseline/modeling work.
 - **Person B**: Configure GitHub repository settings (branch protection, issue labels) and verify Docker Compose environment with teammate.
 
 ---
@@ -102,3 +109,7 @@
 | Date | Change |
 | :--- | :--- |
 | 2026-11-22 | Phase 0 skeleton pushed, CI green |
+| 2026-12-09 | Added `testsel discover` CLI command, GitHub Search API rate-limit handling, and automatic `.env` loading |
+| 2026-12-10 | Added `code-search` discovery mode, workflow-name filter, `--stars-range`, JUnit validation (`report_size_mb`, `testcases_found`), and `CHANGELOG.md` |
+| 2026-12-11 | Added fork PR commit lookup (`linked_via_commit`), `--max-scan` vs `--max-runs` saved cap, `artifact_names_seen` & `--event` in `discover`, ADR 0002, and discovery run 2 notes |
+| 2026-12-12 | Fixed `PostgresStore` `autocommit=True` persistence bug, added `PostgresStore` integration test & CI Postgres service, raised JUnit archive limits, added branch fork-PR fallback, parsed artifact cache, and `testsel stats` |
